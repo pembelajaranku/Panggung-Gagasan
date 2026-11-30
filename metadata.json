@@ -1,0 +1,6 @@
+{
+  "name": "Misiku: Panggung Gagasan",
+  "description": "Media pembelajaran interaktif berbicara teks eksposisi untuk siswa SD bersama Owi, lengkap dengan perekam dan transkripsi audio, apresiasi audio-visual bertingkat, serta scaffolding interaktif.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
