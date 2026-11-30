@@ -23,19 +23,30 @@ const ALLOWED_AUDIO_MIMES = new Set([
   "video/webm",
 ]);
 
-function createGeminiClient() {
+function createGeminiClient(apiVersion?: string) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     return null;
   }
   return new GoogleGenAI({
     apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
       headers: {
         "User-Agent": "aistudio-build",
       },
     },
   });
+}
+
+function isModelNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return (
+    msg.includes("404") ||
+    msg.includes("NOT_FOUND") ||
+    msg.includes("not found") ||
+    msg.includes("not supported for generateContent")
+  );
 }
 
 async function startServer() {
@@ -75,36 +86,62 @@ async function startServer() {
         return;
       }
 
-      const ai = createGeminiClient();
-      if (!ai) {
+      if (!process.env.GEMINI_API_KEY) {
         res.status(503).json({
           error: "Layanan transkripsi audio belum terhubung karena GEMINI_API_KEY belum tersedia di server.",
         });
         return;
       }
 
-      const response = await ai.models.generateContent({
-        model: "gemini-3.5-transcribe",
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: normalizedMime,
-                data: audioBase64,
-              },
-            },
-            {
-              text: "Transkripsikan rekaman suara siswa sekolah dasar berbahasa Indonesia ini secara persis kata demi kata (verbatim). Jangan memperbaiki atau mengubah kata tidak baku seperti 'gak', 'nggak', 'udah', 'kayak', 'bikin', 'kalo' menjadi kata baku agar penilaian bahasa tetap akurat. Tulis hanya hasil transkripsinya dalam satu paragraf rapi tanpa tanda kutip dan tanpa komentar tambahan. Jika tidak ada suara manusia yang jelas atau hanya suara hening, balas persis dengan: [HENING]",
-            },
-          ],
+      const promptParts = [
+        {
+          inlineData: {
+            mimeType: normalizedMime,
+            data: audioBase64,
+          },
         },
-      });
+        {
+          text: "Transkripsikan rekaman suara siswa sekolah dasar berbahasa Indonesia ini secara persis kata demi kata (verbatim). Jangan memperbaiki atau mengubah kata tidak baku seperti 'gak', 'nggak', 'udah', 'kayak', 'bikin', 'kalo' menjadi kata baku agar penilaian bahasa tetap akurat. Tulis hanya hasil transkripsinya dalam satu paragraf rapi tanpa tanda kutip dan tanpa komentar tambahan. Jika tidak ada suara manusia yang jelas atau hanya suara hening, balas persis dengan: [HENING]",
+        },
+      ];
 
-      const rawText = (response.text ?? "").trim();
+      const candidates: Array<{ model: string; apiVersion: string }> = [
+        { model: "gemini-3.5-transcribe", apiVersion: "v1beta" },
+        { model: "gemini-4-hydrogen", apiVersion: "v1beta" },
+        { model: "gemini-4-hydrogen", apiVersion: "v1" },
+        { model: "gemini-3.1-flash-lite", apiVersion: "v1beta" },
+      ];
+
+      let responseText = "";
+      let lastError: unknown = null;
+
+      for (const candidate of candidates) {
+        const ai = createGeminiClient(candidate.apiVersion);
+        if (!ai) break;
+        try {
+          const response = await ai.models.generateContent({
+            model: candidate.model,
+            contents: { parts: promptParts },
+          });
+          responseText = (response.text ?? "").trim();
+          lastError = null;
+          break;
+        } catch (err: unknown) {
+          lastError = err;
+          if (!isModelNotFoundError(err)) {
+            throw err;
+          }
+        }
+      }
+
+      if (lastError) {
+        throw lastError;
+      }
+
       const cleaned =
-        rawText === "[HENING]" || /^\[?(hening|silence|no speech)\]?$/i.test(rawText)
+        responseText === "[HENING]" || /^\[?(hening|silence|no speech)\]?$/i.test(responseText)
           ? ""
-          : rawText.replace(/^["“]|["”]$/g, "").trim();
+          : responseText.replace(/^["“]|["”]$/g, "").trim();
 
       res.json({ transcript: cleaned });
     } catch (err: unknown) {
